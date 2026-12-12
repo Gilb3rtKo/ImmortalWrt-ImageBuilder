@@ -148,8 +148,8 @@ jobs:
             -e PPPOE_ACCOUNT \
             -e PPPOE_PASSWORD \
           immortalwrt/imagebuilder:x86-64-openwrt-${luci_version} /bin/bash /home/build/immortalwrt/build.sh
-          # 构建完成后立即清理工作目录中的临时明文 PPPoE 文件
-          rm -f "${{ github.workspace }}/custom/pppoe-settings" "${{ github.workspace }}/files/etc/config/pppoe-settings"
+          # 构建完成后立即清理工作目录中的临时明文 PPPoE 文件（Docker 以 root 写入，需 sudo 清理）
+          sudo rm -f "${{ github.workspace }}/custom/pppoe-settings" "${{ github.workspace }}/files/etc/config/pppoe-settings"
 
       - name: Package artifact (encrypt when PPPoE is embedded)
         env:
@@ -172,7 +172,7 @@ jobs:
             7z a -t7z -mhe=on -mx=0 "-p${ARCHIVE_PASS}" \
               "${{ github.workspace }}/artifact-out/ImmortalWrt-${{ inputs.luci_version }}-x86-64-efi-encrypted.7z" \
               "${imgs[@]}" >/dev/null
-            rm -f "${imgs[@]}"
+            sudo rm -f "${imgs[@]}"
             echo "🔒 已使用 AES-256 加密打包固件（解压密码为 ARCHIVE_PASSWORD 或 PPPoE 密码）"
           else
             cp "${imgs[@]}" "${{ github.workspace }}/artifact-out/"
