@@ -118,13 +118,15 @@ elif [ "$count" -gt 1 ]; then
         uci set network.wan.password="$pppoe_password"
         uci set network.wan.peerdns='1'
         uci set network.wan.auto='1'
-        uci set network.wan6.proto='none'
-        echo "PPPoE config done." >>$LOGFILE
+        # 保留 wan6 的 dhcpv6（IPv6 正常可用）
+        uci set network.wan6.proto='dhcpv6'
+        echo "PPPoE config done (IPv6 dhcpv6 preserved)." >>$LOGFILE
     else
         echo "PPPoE not enabled." >>$LOGFILE
     fi
 
     uci commit network
+    rm -f "$SETTINGS_FILE"
 fi
 
 # 设置所有网口可访问网页终端

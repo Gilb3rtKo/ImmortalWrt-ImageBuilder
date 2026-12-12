@@ -11,15 +11,18 @@ echo "Include Docker: $INCLUDE_DOCKER"
 echo "Create pppoe-settings"
 mkdir -p  /home/build/immortalwrt/files/etc/config
 
-# 创建pppoe配置文件 yml传入环境变量ENABLE_PPPOE等 写入配置文件 供99-custom.sh读取
-cat << EOF > /home/build/immortalwrt/files/etc/config/pppoe-settings
-enable_pppoe=${ENABLE_PPPOE}
-pppoe_account=${PPPOE_ACCOUNT}
-pppoe_password=${PPPOE_PASSWORD}
-EOF
+# 创建pppoe配置文件 yml传入环境变量ENABLE_PPPOE等 写入配置文件 供99-custom.sh读取（单引号安全转义且不在日志中打印明文凭据）
+sh_quote() {
+    printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+{
+    printf 'enable_pppoe=%s\n' "$(sh_quote "${ENABLE_PPPOE}")"
+    printf 'pppoe_account=%s\n' "$(sh_quote "${PPPOE_ACCOUNT}")"
+    printf 'pppoe_password=%s\n' "$(sh_quote "${PPPOE_PASSWORD}")"
+} > /home/build/immortalwrt/files/etc/config/pppoe-settings
+chmod 600 /home/build/immortalwrt/files/etc/config/pppoe-settings
 
-echo "cat pppoe-settings"
-cat /home/build/immortalwrt/files/etc/config/pppoe-settings
+echo "pppoe-settings created (enable_pppoe=${ENABLE_PPPOE}, credentials redacted)"
 
 if [ -z "$CUSTOM_PACKAGES" ]; then
   echo "⚪️ 未选择 任何第三方软件包"
@@ -93,15 +96,18 @@ else
 fi
 
 if echo "$PACKAGES" | grep -q "luci-app-ssr-plus"; then
-    echo "✅ 已选择 luci-app-ssr-plus，添加 mihomo core"
-    mkdir -p files/usr/bin
-    # Download mihomo
-    MIHOMO_URL="https://github.com/MetaCubeX/mihomo/releases/download/v1.19.24/mihomo-linux-amd64-compatible-v1.19.24.gz"
-    mkdir -p files/usr/bin
-    wget -qO- "$MIHOMO_URL" | gzip -dc > files/usr/bin/mihomo
-    chmod +x files/usr/bin/mihomo
-    echo "✅ 已下载 mihomo core"
-    ls -lah files/usr/bin
+    if echo "$PACKAGES" | grep -q "nikki"; then
+        echo "ℹ️ 同时选择了 nikki 与 luci-app-ssr-plus，跳过写入 files/usr/bin/mihomo（直接复用 nikki 自带的 mihomo 内核，避免冲突）"
+    else
+        echo "✅ 已选择 luci-app-ssr-plus，添加 mihomo core"
+        mkdir -p files/usr/bin
+        # Download mihomo
+        MIHOMO_URL="https://github.com/MetaCubeX/mihomo/releases/download/v1.19.24/mihomo-linux-amd64-compatible-v1.19.24.gz"
+        wget -qO- "$MIHOMO_URL" | gzip -dc > files/usr/bin/mihomo
+        chmod +x files/usr/bin/mihomo
+        echo "✅ 已下载 mihomo core"
+        ls -lah files/usr/bin
+    fi
 else
     echo "⚪️ 未选择 luci-app-ssr-plus"
 fi

@@ -5,7 +5,7 @@ on:
       luci_version:
         description: "选择luci版本"
         required: false
-        default: "25.12.1"
+        default: "25.12.2"
         type: choice
         options:
           - 25.12.0
@@ -14,12 +14,12 @@ on:
       custom_router_ip:
         description: "请设置路由器的管理地址(仅对多网口路由器有效) 格式:192.168.x.1 或 10.x.x.1"
         required: true
-        default: "192.168.100.1"
+        default: "10.0.0.1"
       profile:
         description: '选择软件包空间大小'
         required: true
         type: choice
-        default: '1G'
+        default: '4G'
         options:
           - '1G'
           - '2G'
@@ -29,7 +29,7 @@ on:
         description: "集成 store 商店"
         required: false
         type: boolean
-        default: false
+        default: true
       include_docker:
         description: |
           是否编译 Docker 插件
@@ -42,20 +42,20 @@ on:
       enable_pppoe:
         description: "是否配置PPPoE拨号信息?"
         required: true
-        default: 'no'
+        default: 'yes'
         type: choice
         options:
         - 'yes'
         - 'no'
       pppoe_account:
-        description: "宽带账号 (若启用PPPoE)"
+        description: "宽带账号 (留空则自动读取仓库 Secret: PPPOE_ACCOUNT)"
         required: false
       pppoe_password:
-        description: "宽带密码 (若启用PPPoE)"
+        description: "宽带密码 (留空则自动读取仓库 Secret: PPPOE_PASSWORD)"
         required: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -76,12 +76,22 @@ jobs:
           # 后续步骤会将该文件映射到路由器/etc/config/custom_router_ip.txt 以便用于开机脚本99-custom.sh读取用户设置的ip
       
       - name: Validate PPPoE Inputs
+        env:
+          INPUT_PPPOE_ACCOUNT: ${{ inputs.pppoe_account }}
+          INPUT_PPPOE_PASSWORD: ${{ inputs.pppoe_password }}
+          SECRET_PPPOE_ACCOUNT: ${{ secrets.PPPOE_ACCOUNT }}
+          SECRET_PPPOE_PASSWORD: ${{ secrets.PPPOE_PASSWORD }}
         run: |
           if [[ "${{ inputs.enable_pppoe }}" == "yes" ]]; then
-            if [[ -z "${{ inputs.pppoe_account }}" || -z "${{ inputs.pppoe_password }}" ]]; then
-              echo "Error: PPPoE account and password must be provided when PPPoE is enabled!"
+            PPPOE_ACCOUNT="${INPUT_PPPOE_ACCOUNT:-$SECRET_PPPOE_ACCOUNT}"
+            PPPOE_PASSWORD="${INPUT_PPPOE_PASSWORD:-$SECRET_PPPOE_PASSWORD}"
+            if [[ -z "$PPPOE_ACCOUNT" || -z "$PPPOE_PASSWORD" ]]; then
+              echo "Error: 启用 PPPoE 时必须在触发界面输入宽带账号密码，或在仓库 Settings -> Secrets and variables -> Actions 中配置 PPPOE_ACCOUNT 与 PPPOE_PASSWORD！"
               exit 1
             fi
+            echo "::add-mask::$PPPOE_ACCOUNT"
+            echo "::add-mask::$PPPOE_PASSWORD"
+            echo "✅ PPPoE 凭据校验通过（已开启日志脱敏）"
           fi
       
       - name: Enable Store integration
@@ -94,6 +104,11 @@ jobs:
           fi
 
       - name: Build ImmortalWrt-x86-64-efi 25.12.x
+        env:
+          INPUT_PPPOE_ACCOUNT: ${{ inputs.pppoe_account }}
+          INPUT_PPPOE_PASSWORD: ${{ inputs.pppoe_password }}
+          SECRET_PPPOE_ACCOUNT: ${{ secrets.PPPOE_ACCOUNT }}
+          SECRET_PPPOE_PASSWORD: ${{ secrets.PPPOE_PASSWORD }}
         run: |
           profile="${{ github.event.inputs.profile }}"
           case "$profile" in
@@ -113,6 +128,11 @@ jobs:
           echo "ROOTFS_SIZE=$ROOTFS_SIZE" >> $GITHUB_ENV
           include_docker="${{ github.event.inputs.include_docker }}"
           luci_version="${{ github.event.inputs.luci_version }}"
+          export ENABLE_PPPOE="${{ inputs.enable_pppoe }}"
+          export PPPOE_ACCOUNT="${INPUT_PPPOE_ACCOUNT:-$SECRET_PPPOE_ACCOUNT}"
+          export PPPOE_PASSWORD="${INPUT_PPPOE_PASSWORD:-$SECRET_PPPOE_PASSWORD}"
+          if [ -n "$PPPOE_ACCOUNT" ]; then echo "::add-mask::$PPPOE_ACCOUNT"; fi
+          if [ -n "$PPPOE_PASSWORD" ]; then echo "::add-mask::$PPPOE_PASSWORD"; fi
           echo "Building for rootfs_size: $profile"
           docker run --rm -i \
             --user root \
@@ -122,41 +142,47 @@ jobs:
             -v "${{ github.workspace }}/x86-64/imm25.config:/home/build/immortalwrt/.config" \
             -v "${{ github.workspace }}/shell:/home/build/immortalwrt/shell" \
             -v "${{ github.workspace }}/x86-64/build25.sh:/home/build/immortalwrt/build.sh" \
-            -e PROFILE=$ROOTFS_SIZE \
-            -e INCLUDE_DOCKER=$include_docker \
-            -e ENABLE_PPPOE=${{ inputs.enable_pppoe }} \
-            -e PPPOE_ACCOUNT=${{ inputs.pppoe_account }} \
-            -e PPPOE_PASSWORD=${{ inputs.pppoe_password }} \
+            -e PROFILE="$ROOTFS_SIZE" \
+            -e INCLUDE_DOCKER="$include_docker" \
+            -e ENABLE_PPPOE \
+            -e PPPOE_ACCOUNT \
+            -e PPPOE_PASSWORD \
           immortalwrt/imagebuilder:x86-64-openwrt-${luci_version} /bin/bash /home/build/immortalwrt/build.sh
-          
+          # 构建完成后立即清理工作目录中的临时明文 PPPoE 文件
+          rm -f "${{ github.workspace }}/custom/pppoe-settings" "${{ github.workspace }}/files/etc/config/pppoe-settings"
 
-      - name: Create info
+      - name: Package artifact (encrypt when PPPoE is embedded)
+        env:
+          INPUT_PPPOE_PASSWORD: ${{ inputs.pppoe_password }}
+          SECRET_PPPOE_PASSWORD: ${{ secrets.PPPOE_PASSWORD }}
+          SECRET_ARCHIVE_PASSWORD: ${{ secrets.ARCHIVE_PASSWORD }}
         run: |
-          cat > ${{ github.workspace }}/router-info.md <<EOF
-          ## 📡 路由器后台信息
-          <a href="https://wkdaily.cpolar.cn/archives/1">
-           <img src="https://img.shields.io/badge/若下载慢可套用国内加速站下载-FC7C0D?logo=github&logoColor=fff&labelColor=000&style=for-the-badge"/>
-          </a>
-          
-          - 🏠 **后台地址**: ${{ github.event.inputs.custom_router_ip }}
-          - 👤 **用户名**: root
-          - 🔑 **密码**: 无
-          EOF
-
-          if [ "${{ github.event.inputs.include_docker }}" == "yes" ]; then
-            extra_content="#### 默认带docker"
-            echo -e "\n$extra_content" >> ${{ github.workspace }}/router-info.md
+          mkdir -p "${{ github.workspace }}/artifact-out"
+          shopt -s nullglob
+          imgs=( "${{ github.workspace }}"/bin/targets/x86/64/*squashfs-combined-efi.img.gz )
+          if [ ${#imgs[@]} -eq 0 ]; then
+            echo "Error: 未找到编译生成的 squashfs-combined-efi.img.gz 固件！"
+            exit 1
+          fi
+          if [[ "${{ inputs.enable_pppoe }}" == "yes" ]]; then
+            # 公开仓库的 Actions Artifact 可被其他登录用户下载，内含 PPPoE 凭据时使用 AES-256 加密打包（优先 ARCHIVE_PASSWORD，默认回退为 PPPOE_PASSWORD）
+            ARCHIVE_PASS="${SECRET_ARCHIVE_PASSWORD:-${INPUT_PPPOE_PASSWORD:-$SECRET_PPPOE_PASSWORD}}"
+            echo "::add-mask::$ARCHIVE_PASS"
+            command -v 7z >/dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y p7zip-full)
+            7z a -t7z -mhe=on -mx=0 "-p${ARCHIVE_PASS}" \
+              "${{ github.workspace }}/artifact-out/ImmortalWrt-${{ inputs.luci_version }}-x86-64-efi-encrypted.7z" \
+              "${imgs[@]}" >/dev/null
+            rm -f "${imgs[@]}"
+            echo "🔒 已使用 AES-256 加密打包固件（解压密码为 ARCHIVE_PASSWORD 或 PPPoE 密码）"
           else
-            echo -e "\n#### 不带docker" >> ${{ github.workspace }}/router-info.md
+            cp "${imgs[@]}" "${{ github.workspace }}/artifact-out/"
+            echo "✅ 已整理固件用于 Artifact 上传"
           fi
 
-      - name: Upload ImmortWrt as release assets
-        uses: softprops/action-gh-release@v3
+      - name: Upload ImmortalWrt as Actions Artifact
+        uses: actions/upload-artifact@v6
         with:
-          tag_name: Autobuild-x86-64
-          body_path: ${{ github.workspace }}/router-info.md
-          files: |
-            ${{ github.workspace }}/bin/targets/x86/64/*squashfs-combined-efi.img.gz
-          token: ${{ secrets.GITHUB_TOKEN }}
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          name: ImmortalWrt-${{ inputs.luci_version }}-x86-64-efi-${{ inputs.profile }}
+          path: ${{ github.workspace }}/artifact-out/*
+          retention-days: 7
+          if-no-files-found: error
