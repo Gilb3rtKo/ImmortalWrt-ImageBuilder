@@ -3,11 +3,8 @@
 # Log file for debugging
 LOGFILE="/etc/config/uci-defaults-log.txt"
 echo "Starting 99-custom.sh at $(date)" >>$LOGFILE
-# 设置默认防火墙规则，方便单网口虚拟机首次访问 WebUI 
-# 因为本项目中 单网口模式是dhcp模式 直接就能上网并且访问web界面 避免新手每次都要修改/etc/config/network中的静态ip
-# 当你刷机运行后 都调整好了 你完全可以在web页面自行关闭 wan口防火墙的入站数据
-# 具体操作方法：网络——防火墙 在wan的入站数据 下拉选项里选择 拒绝 保存并应用即可。
-uci set firewall.@zone[1].input='ACCEPT'
+# 默认关闭 WAN 入站访问（防止拥有公网 IPv4/IPv6 时将 LuCI/SSH/Nikki/Lucky 暴露到公网）
+uci set firewall.@zone[1].input='REJECT'
 
 # 设置主机名映射，解决安卓原生 TV 无法联网的问题
 uci add dhcp domain
@@ -129,11 +126,10 @@ elif [ "$count" -gt 1 ]; then
     rm -f "$SETTINGS_FILE"
 fi
 
-# 设置所有网口可访问网页终端
-uci delete ttyd.@ttyd[0].interface
-
-# 设置所有网口可连接 SSH
-uci set dropbear.@dropbear[0].Interface=''
+# 限制网页终端与 SSH 仅监听 LAN 接口（防止公网暴露）
+uci -q set ttyd.@ttyd[0].interface='@lan'
+uci -q set ttyd.@ttyd[0].check_origin='1'
+uci -q set dropbear.@dropbear[0].Interface='lan'
 uci commit
 
 # 设置编译作者信息

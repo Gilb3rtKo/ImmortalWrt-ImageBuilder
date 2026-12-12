@@ -125,7 +125,27 @@ else
           done
           if [ "$B_OK" = "1" ] && ls "$TMP_DIR"/bandix-*.apk "$TMP_DIR"/luci-app-bandix-*.apk >/dev/null 2>&1; then
               rm -f "$PKG_DIR"/bandix-*.apk "$PKG_DIR"/luci-app-bandix-*.apk "$PKG_DIR"/luci-i18n-bandix-*.apk
-              cp -v "$TMP_DIR"/*.apk "$PKG_DIR"/
+              # 规范化文件名为 <pkgname>-<pkgver>.apk（GitHub Release 资产带 _x86_64/_all 后缀或将 ~ 转为 .，会导致 apk mkndx 索引与文件名不匹配）
+              for f in "$TMP_DIR"/*.apk; do
+                  nv=$(python3 -c '
+import sys, zlib
+d = open(sys.argv[1], "rb").read(8192)
+b = zlib.decompressobj(-15).decompress(d[4:]) if d[:4] == b"ADBd" else d
+i = b.find(b"ADB.pckg")
+if i >= 0:
+    p = i + 20
+    nlen = b[p]; name = b[p+1:p+1+nlen].decode("ascii")
+    p = p + 1 + nlen
+    vlen = b[p]; ver = b[p+1:p+1+vlen].decode("ascii")
+    print(f"{name}-{ver}")
+' "$f" 2>/dev/null || true)
+                  if [ -n "$nv" ]; then
+                      cp -v "$f" "$PKG_DIR/${nv}.apk"
+                  else
+                      bn=$(basename "$f" | sed -E 's/_(x86_64|all)\.apk$/.apk/; s/([0-9]{2}\.[0-9]{3}\.[0-9]{5})\.([0-9a-f]{7})/\1~\2/')
+                      cp -v "$f" "$PKG_DIR/$bn"
+                  fi
+              done
               echo "✅ Bandix 已更新至官方最新版"
           else
               echo "⚠️ Bandix 官方最新包拉取失败，回退使用基础库版本"
