@@ -37,9 +37,169 @@ else
   cp -r /tmp/store-apk-repo/run/x86/* /home/build/immortalwrt/extra-packages/
 
   echo "✅ Run files copied to extra-packages:"
-  # 解压并拷贝apk到packages目录
+  # 解压并拷贝apk到packages目录（作为保底基础包）
   sh shell/apk-prepare-packages.sh
-  ls -lah /home/build/immortalwrt/packages/
+
+  # ============= 实时拉取第三方插件官方最新 APK（失败自动回退到 wukongdaily/apk） ==============
+  PKG_DIR="/home/build/immortalwrt/packages"
+
+  gh_latest_asset_urls() {
+      local repo="$1"
+      local pattern="$2"
+      local final_url tag assets_html
+      final_url=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${repo}/releases/latest") || return 1
+      tag="${final_url##*/}"
+      [ -n "$tag" ] && [ "$tag" != "latest" ] || return 1
+      assets_html=$(curl -fsSL "https://github.com/${repo}/releases/expanded_assets/${tag}") || return 1
+      printf '%s\n' "$assets_html" \
+        | grep -oE "/${repo}/releases/download/[^\"]+" \
+        | grep -E "$pattern" \
+        | awk '!seen[$0]++ {print "https://github.com" $0}'
+  }
+
+  # 1. Nikki 官方最新 25.12 x86_64 APK（含 nikki + luci-app-nikki + zh-cn + mihomo-alpha）
+  if echo "$CUSTOM_PACKAGES" | grep -q "nikki"; then
+      echo "🔄 正在拉取 Nikki 官方最新 25.12 APK..."
+      TMP_DIR="/tmp/up-nikki"
+      rm -rf "$TMP_DIR" && mkdir -p "$TMP_DIR"
+      if curl -fsSL "https://github.com/nikkinikki-org/OpenWrt-nikki/releases/latest/download/nikki_x86_64-openwrt-25.12.tar.gz" -o "$TMP_DIR/nikki.tar.gz" \
+        && tar -xzf "$TMP_DIR/nikki.tar.gz" -C "$TMP_DIR" \
+        && ls "$TMP_DIR"/nikki-*.apk "$TMP_DIR"/luci-app-nikki-*.apk >/dev/null 2>&1; then
+          rm -f "$PKG_DIR"/nikki-*.apk "$PKG_DIR"/luci-app-nikki-*.apk "$PKG_DIR"/luci-i18n-nikki-*.apk "$PKG_DIR"/mihomo-*.apk
+          cp -v "$TMP_DIR"/nikki-*.apk "$TMP_DIR"/luci-app-nikki-*.apk "$PKG_DIR"/
+          cp -v "$TMP_DIR"/luci-i18n-nikki-zh-cn-*.apk "$PKG_DIR"/ 2>/dev/null || true
+          # 仅保留单个 mihomo 提供者（与路由器一致优先 mihomo-alpha，否则回退 mihomo-meta），避免虚拟包歧义
+          if ls "$TMP_DIR"/mihomo-alpha-*.apk >/dev/null 2>&1; then
+              cp -v "$TMP_DIR"/mihomo-alpha-*.apk "$PKG_DIR"/
+          elif ls "$TMP_DIR"/mihomo-meta-*.apk >/dev/null 2>&1; then
+              cp -v "$TMP_DIR"/mihomo-meta-*.apk "$PKG_DIR"/
+          fi
+          echo "✅ Nikki 已更新至官方最新版"
+      else
+          echo "⚠️ Nikki 官方最新包拉取失败，回退使用基础库版本"
+      fi
+  fi
+
+  # 2. PassWall2 官方最新 APK + x86_64 依赖包（sing-box/xray-core/geoview/tcping/geoip/geosite）
+  if echo "$CUSTOM_PACKAGES" | grep -q "luci-app-passwall2"; then
+      echo "🔄 正在拉取 PassWall2 官方最新 APK..."
+      TMP_DIR="/tmp/up-pw2"
+      rm -rf "$TMP_DIR" && mkdir -p "$TMP_DIR"
+      PW2_URLS=$(gh_latest_asset_urls "Openwrt-Passwall/openwrt-passwall2" '(luci-app-passwall2-[^/]+\.apk|luci-i18n-passwall2-zh-cn-[^/]+\.apk|packages_apk_x86_64\.zip)$' || true)
+      if [ -n "$PW2_URLS" ]; then
+          PW2_OK=1
+          for u in $PW2_URLS; do
+              curl -fsSL "$u" -o "$TMP_DIR/$(basename "$u")" || PW2_OK=0
+          done
+          if [ "$PW2_OK" = "1" ] && ls "$TMP_DIR"/luci-app-passwall2-*.apk "$TMP_DIR"/packages_apk_x86_64.zip >/dev/null 2>&1; then
+              mkdir -p "$TMP_DIR/deps"
+              if command -v unzip >/dev/null 2>&1; then
+                  unzip -oq "$TMP_DIR/packages_apk_x86_64.zip" -d "$TMP_DIR/deps"
+              else
+                  python3 -m zipfile -e "$TMP_DIR/packages_apk_x86_64.zip" "$TMP_DIR/deps"
+              fi
+              rm -f "$PKG_DIR"/luci-app-passwall2-*.apk "$PKG_DIR"/luci-i18n-passwall2-*.apk \
+                    "$PKG_DIR"/geoview-*.apk "$PKG_DIR"/v2ray-geoip-*.apk "$PKG_DIR"/v2ray-geosite-*.apk \
+                    "$PKG_DIR"/sing-box-*.apk "$PKG_DIR"/xray-core-*.apk "$PKG_DIR"/tcping-*.apk "$PKG_DIR"/chinadns-ng-*.apk \
+                    "$PKG_DIR"/shadowsocksr-libev-ssr-*.apk
+              cp -v "$TMP_DIR"/luci-app-passwall2-*.apk "$TMP_DIR"/luci-i18n-passwall2-zh-cn-*.apk "$PKG_DIR"/
+              cp -v "$TMP_DIR"/deps/*.apk "$PKG_DIR"/
+              echo "✅ PassWall2 及核心依赖已更新至官方最新版"
+          else
+              echo "⚠️ PassWall2 官方最新包拉取不完整，回退使用基础库版本"
+          fi
+      fi
+  fi
+
+  # 3. Bandix 官方最新 x86_64 APK
+  if echo "$CUSTOM_PACKAGES" | grep -q "luci-app-bandix"; then
+      echo "🔄 正在拉取 Bandix 官方最新 APK..."
+      TMP_DIR="/tmp/up-bandix"
+      rm -rf "$TMP_DIR" && mkdir -p "$TMP_DIR"
+      B_CORE=$(gh_latest_asset_urls "timsaya/openwrt-bandix" 'bandix-[^/]+_x86_64\.apk$' | head -n1 || true)
+      B_LUCI=$(gh_latest_asset_urls "timsaya/luci-app-bandix" '(luci-app-bandix-[^/]+_all\.apk|luci-i18n-bandix-zh-cn-[^/]+_all\.apk)$' || true)
+      if [ -n "$B_CORE" ] && [ -n "$B_LUCI" ]; then
+          B_OK=1
+          for u in $B_CORE $B_LUCI; do
+              curl -fsSL "$u" -o "$TMP_DIR/$(basename "$u")" || B_OK=0
+          done
+          if [ "$B_OK" = "1" ] && ls "$TMP_DIR"/bandix-*.apk "$TMP_DIR"/luci-app-bandix-*.apk >/dev/null 2>&1; then
+              rm -f "$PKG_DIR"/bandix-*.apk "$PKG_DIR"/luci-app-bandix-*.apk "$PKG_DIR"/luci-i18n-bandix-*.apk
+              cp -v "$TMP_DIR"/*.apk "$PKG_DIR"/
+              echo "✅ Bandix 已更新至官方最新版"
+          else
+              echo "⚠️ Bandix 官方最新包拉取失败，回退使用基础库版本"
+          fi
+      fi
+  fi
+
+  # 4. Lucky 官方最新 SNAPSHOT x86_64 APK（sirpdboy）
+  if echo "$CUSTOM_PACKAGES" | grep -q "luci-app-lucky"; then
+      echo "🔄 正在拉取 Lucky 官方最新 APK..."
+      TMP_DIR="/tmp/up-lucky"
+      rm -rf "$TMP_DIR" && mkdir -p "$TMP_DIR"
+      if curl -fsSL "https://github.com/sirpdboy/luci-app-lucky/releases/latest/download/SNAPSHOT-x86_64.tar.gz" -o "$TMP_DIR/lucky.tar.gz" \
+        && tar -xzf "$TMP_DIR/lucky.tar.gz" -C "$TMP_DIR" \
+        && find "$TMP_DIR" -name 'lucky-*.apk' | grep -q .; then
+          rm -f "$PKG_DIR"/lucky-*.apk "$PKG_DIR"/luci-app-lucky-*.apk "$PKG_DIR"/luci-i18n-lucky-*.apk
+          find "$TMP_DIR" -type f -name '*.apk' -exec cp -v {} "$PKG_DIR"/ \;
+          echo "✅ Lucky 已更新至官方最新版"
+      else
+          echo "⚠️ Lucky 官方最新包拉取失败，回退使用基础库版本"
+      fi
+  fi
+
+  # 5. Partexp 官方最新 SNAPSHOT x86_64 APK（sirpdboy）
+  if echo "$CUSTOM_PACKAGES" | grep -q "luci-app-partexp"; then
+      echo "🔄 正在拉取 Partexp 官方最新 APK..."
+      TMP_DIR="/tmp/up-partexp"
+      rm -rf "$TMP_DIR" && mkdir -p "$TMP_DIR"
+      if curl -fsSL "https://github.com/sirpdboy/luci-app-partexp/releases/latest/download/SNAPSHOT-x86_64.tar.gz" -o "$TMP_DIR/partexp.tar.gz" \
+        && tar -xzf "$TMP_DIR/partexp.tar.gz" -C "$TMP_DIR" \
+        && find "$TMP_DIR" -name 'luci-app-partexp-*.apk' | grep -q .; then
+          rm -f "$PKG_DIR"/luci-app-partexp-*.apk "$PKG_DIR"/luci-i18n-partexp-*.apk
+          find "$TMP_DIR" -type f -name '*.apk' -exec cp -v {} "$PKG_DIR"/ \;
+          echo "✅ Partexp 已更新至官方最新版"
+      else
+          echo "⚠️ Partexp 官方最新包拉取失败，回退使用基础库版本"
+      fi
+  fi
+
+  # 6. iStore & QuickStart 官方最新 APK（istore.istoreos.com/repo-apk）
+  if echo "$CUSTOM_PACKAGES" | grep -qE "luci-app-store|luci-i18n-quickstart"; then
+      echo "🔄 正在拉取 iStore / QuickStart 官方最新 APK..."
+      TMP_DIR="/tmp/up-istore"
+      rm -rf "$TMP_DIR" && mkdir -p "$TMP_DIR"
+      fetch_dir_apks() {
+          local base_url="$1"
+          local pattern="$2"
+          local html files f
+          html=$(curl -fsSL "$base_url") || return 1
+          files=$(printf '%s\n' "$html" | grep -oE 'href="[^"]+\.apk"' | sed 's/^href="//;s/"$//' | grep -E "$pattern" | sort -u)
+          [ -n "$files" ] || return 1
+          for f in $files; do
+              curl -fsSL "${base_url}${f}" -o "$TMP_DIR/$f" || return 1
+          done
+      }
+      if fetch_dir_apks "https://istore.istoreos.com/repo-apk/all/store/" '^(luci-app-store|luci-lib-taskd|luci-lib-xterm|taskd)-' \
+        && fetch_dir_apks "https://istore.istoreos.com/repo-apk/all/nas_luci/" '^(luci-app-quickstart|luci-i18n-quickstart-zh-cn)-' \
+        && fetch_dir_apks "https://istore.istoreos.com/repo-apk/x86_64/nas/" '^quickstart-'; then
+          rm -f "$PKG_DIR"/luci-app-store-*.apk "$PKG_DIR"/luci-lib-taskd-*.apk "$PKG_DIR"/luci-lib-xterm-*.apk "$PKG_DIR"/taskd-*.apk \
+                "$PKG_DIR"/quickstart-*.apk "$PKG_DIR"/luci-app-quickstart-*.apk "$PKG_DIR"/luci-i18n-quickstart-*.apk
+          cp -v "$TMP_DIR"/*.apk "$PKG_DIR"/
+          echo "✅ iStore 与 QuickStart 已更新至官方最新版"
+      else
+          echo "⚠️ iStore / QuickStart 官方源拉取失败，回退使用基础库版本"
+      fi
+  fi
+
+  # 7. rtp2httpd：移除 wukongdaily/apk 中的旧版 3.12.2，直接使用 ImmortalWrt 25.12.2 官方源新版（3.16.0+）
+  if echo "$CUSTOM_PACKAGES" | grep -q "rtp2httpd"; then
+      rm -f "$PKG_DIR"/rtp2httpd-*.apk "$PKG_DIR"/luci-app-rtp2httpd-*.apk "$PKG_DIR"/luci-i18n-rtp2httpd-*.apk
+      echo "✅ 已清理旧版本地 rtp2httpd，将直接使用 ImmortalWrt 25.12.2 官方源最新版本"
+  fi
+
+  ls -lah "$PKG_DIR"/
 fi
 
 
@@ -84,13 +244,21 @@ if echo "$PACKAGES" | grep -q "luci-app-openclash"; then
     # Download GeoIP and GeoSite
     wget -q https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat -O files/etc/openclash/GeoIP.dat
     wget -q https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat -O files/etc/openclash/GeoSite.dat
-    # Download latest openclash Client
-    URL=$(curl -s https://api.github.com/repos/vernesong/OpenClash/releases/latest \
-      | grep "browser_download_url.*apk" \
-      | head -n1 \
-      | cut -d '"' -f 4)
+    # Download latest openclash Client（优先网页重定向解析，避免 api.github.com 匿名限流）
+    URL=$(gh_latest_asset_urls "vernesong/OpenClash" 'luci-app-openclash[^/]*\.apk$' | head -n1 || true)
+    if [ -z "$URL" ]; then
+        URL=$(curl -fsSL https://api.github.com/repos/vernesong/OpenClash/releases/latest \
+          | grep "browser_download_url.*apk" \
+          | head -n1 \
+          | cut -d '"' -f 4 || true)
+    fi
     echo "OpenClash latest apk: $URL"
-    wget "$URL" -P /home/build/immortalwrt/packages/
+    if [ -n "$URL" ]; then
+        rm -f /home/build/immortalwrt/packages/luci-app-openclash-*.apk
+        curl -fsSL "$URL" -o "/home/build/immortalwrt/packages/$(basename "$URL")"
+    else
+        echo "⚠️ OpenClash 最新 apk 解析失败，将使用仓库内置版本"
+    fi
 else
     echo "⚪️ 未选择 luci-app-openclash"
 fi
